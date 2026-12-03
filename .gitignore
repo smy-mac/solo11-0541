@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.db
+*.sqlite
+*.sqlite3
+*-journal
+*-wal
+*-shm
+.env
+.env.*
+.aws/
+credentials
+*.pem
+*.key

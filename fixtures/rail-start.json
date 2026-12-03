@@ -1,0 +1,9 @@
+{
+  "case_id": "rail",
+  "command_id": "rail-start",
+  "expected_version": 1,
+  "data": {
+    "order_id": "travel",
+    "target": 10
+  }
+}

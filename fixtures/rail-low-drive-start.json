@@ -1,0 +1,9 @@
+{
+  "case_id": "rail-low-drive",
+  "command_id": "rail-low-drive-start",
+  "expected_version": 1,
+  "data": {
+    "order_id": "travel",
+    "target": 10
+  }
+}

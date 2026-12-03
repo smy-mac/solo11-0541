@@ -1,0 +1,14 @@
+{
+  "case_id": "storm",
+  "command_id": "storm",
+  "expected_version": 0,
+  "data": {
+    "gutter_config": {
+      "capacity": 1,
+      "outflow": 1
+    },
+    "gutter": 0,
+    "wind": 2,
+    "mode": "storm"
+  }
+}

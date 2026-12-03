@@ -1,0 +1,14 @@
+{
+  "case_id": "membrane",
+  "command_id": "membrane-hot",
+  "expected_version": 2,
+  "data": {
+    "observation": 2,
+    "temperatures": {
+      "1": 45,
+      "2": 45
+    },
+    "source_id": "bench",
+    "evidence_id": "hot"
+  }
+}

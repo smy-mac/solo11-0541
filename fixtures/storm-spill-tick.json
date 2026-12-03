@@ -1,0 +1,12 @@
+{
+  "case_id": "storm-spill",
+  "command_id": "storm-spill-tick",
+  "expected_version": 1,
+  "data": {
+    "beat": 1,
+    "inflow": 3,
+    "wind": 2,
+    "source_id": "bench",
+    "evidence_id": "gutter-test"
+  }
+}

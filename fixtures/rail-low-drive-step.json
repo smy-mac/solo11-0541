@@ -1,0 +1,13 @@
+{
+  "case_id": "rail-low-drive",
+  "command_id": "rail-low-drive-step",
+  "expected_version": 2,
+  "data": {
+    "order_id": "travel",
+    "segment": 1,
+    "delta": {
+      "L": 1,
+      "R": 1
+    }
+  }
+}

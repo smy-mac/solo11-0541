@@ -1,0 +1,11 @@
+{
+  "case_id": "storm",
+  "command_id": "storm-excess-pump",
+  "expected_version": 2,
+  "data": {
+    "gutter": 2,
+    "incidents": {},
+    "source_id": "bench",
+    "evidence_id": "pump"
+  }
+}

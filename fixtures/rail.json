@@ -1,0 +1,57 @@
+{
+  "case_id": "rail",
+  "command_id": "rail",
+  "expected_version": 0,
+  "data": {
+    "rail_config": {
+      "length": 10,
+      "slow_zone": 2,
+      "fast_speed": 2,
+      "slow_speed": 1,
+      "skew_limit": 1,
+      "mu": 1,
+      "skew_force": 2,
+      "left_share": {
+        "1": "0.75",
+        "2": "0.25"
+      },
+      "front_share": {
+        "L": "0.5",
+        "R": "0.5"
+      },
+      "wheel_limit": {
+        "L": {
+          "front": 8,
+          "rear": 8
+        },
+        "R": {
+          "front": 8,
+          "rear": 8
+        }
+      },
+      "drive_limit": {
+        "L": 12,
+        "R": 12
+      },
+      "wind_limit": 2,
+      "lock_coefficient": {
+        "L": 1,
+        "R": 1
+      },
+      "lock_limit": {
+        "L": 15,
+        "R": 15
+      }
+    },
+    "position": {
+      "L": 6,
+      "R": 6
+    },
+    "engaged": false,
+    "wind": 2,
+    "fixed_loads": {
+      "1": 6,
+      "2": 6
+    }
+  }
+}
