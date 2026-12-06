@@ -6,6 +6,39 @@ CAUSES = ('SLACK', 'SAG_CURRENT', 'SAG_PEAK', 'OVERFLOW', 'WHEEL_LOAD', 'LOCK_LO
 EVIDENCE = dict(source_id=ident, evidence_id=ident)
 
 
+def slot_specs(value, stored=False):
+    """Normalize the receiving crew's consecutive one-second slot menu.
+
+    Up to six slots; each lists at most eight non-negative displacement
+    magnitudes (zero allowed).  An optional ``forecast`` beat attaches the
+    zone rain (mm) and wind (m/s) arriving before that slot.
+    """
+    q = partial(number, stored=stored)
+    require(type(value) is list and 1 <= len(value) <= 6, 'SLOT_COUNT', 2)
+    result = []
+    for slot in value:
+        require(type(slot) is dict and 'amplitudes' in slot
+                and set(slot) <= {'amplitudes', 'forecast'}, 'INVALID_SLOT', 2)
+        amplitudes = slot['amplitudes']
+        require(type(amplitudes) is list and 1 <= len(amplitudes) <= 8, 'AMPLITUDE_COUNT', 2)
+        magnitudes, seen = [], set()
+        for amplitude in amplitudes:
+            magnitude = q(amplitude)
+            require(magnitude >= 0, 'AMPLITUDE_NEGATIVE', 2)
+            if magnitude not in seen:
+                seen.add(magnitude)
+                magnitudes.append(magnitude)
+        forecast = None
+        if slot.get('forecast') is not None:
+            raw_forecast = slot['forecast']
+            require(type(raw_forecast) is dict and set(raw_forecast) == {'rain', 'wind'},
+                    'INVALID_FORECAST', 2)
+            forecast = dict(rain=mapping(ZONES, q)(raw_forecast['rain']),
+                            wind=q(raw_forecast['wind'], unknown=True))
+        result.append(dict(amplitudes=magnitudes, forecast=forecast))
+    return result
+
+
 def known_causes(value, convert):
     require(type(value) is dict and set(value) <= set(CAUSES), 'INVALID_INCIDENTS', 2)
     return {key: convert(item) for key, item in value.items()}
@@ -20,6 +53,7 @@ def schema(action, mode, stored=False):
     sides = mapping(SIDES, q)
     zones = mapping(ZONES, q)
     delta = mapping(SIDES, partial(q, signed=True))
+    slots = partial(slot_specs, stored=stored)
     rail = dict(length=positive, slow_zone=positive, fast_speed=positive, slow_speed=positive,
                 skew_limit=positive, mu=q, skew_force=q, left_share=mapping(ZONES, ratio),
                 front_share=mapping(SIDES, ratio), wheel_limit=mapping(SIDES, mapping(('front','rear'), positive)),
@@ -46,6 +80,10 @@ def schema(action, mode, stored=False):
         'rail.align': dict(**step, generation=integer),
         'rail.locate': dict(**EVIDENCE, generation=integer, position=sides, repaired=boolean),
         'rail.resume': order, 'rail.lock': {}, 'rail.unlock': {},
+        'rail.reroute': dict(order_id=ident, target=q,
+                             new_order_id=lambda value: None if value is None else ident(value),
+                             slots=slots),
+        'rail.plan': dict(case_id=ident, slots=slots),
         'membrane.temperature': dict(**observation, temperatures=mapping(ZONES, temp)),
         'membrane.observe-water': dict(**observation, water=zones),
         'storm.tick': dict(**EVIDENCE, beat=integer, wind=wind,

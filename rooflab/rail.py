@@ -1,6 +1,7 @@
 """Rail travel, axle reactions and paired end locks."""
+from copy import deepcopy
 from fractions import Fraction
-from . import membrane
+from . import membrane, storm
 from .model import Error, SIDES, require
 
 
@@ -97,20 +98,19 @@ def start(state, data):
     return item.copy()
 
 
-def move(state, action, data, version):
-    item = order(state, data)
-    correction = action == 'align'
-    require(data['segment'] == item['last_segment']+1, 'SEGMENT_SEQUENCE')
-    require(item['status'] == ('SUSPENDED' if correction else 'ACTIVE'), 'ORDER_STATUS')
-    if correction:
-        incident = state['open'].get('DRIVE')
-        require(incident and incident['generation'] == data['generation'], 'INCIDENT_GENERATION', 4)
-        require(state['drive']['located'] and state['drive']['repaired'], 'DRIVE_EVIDENCE')
+def evaluate_move_rules(state, direction, delta, *, correction=False, position=None):
+    """Check one one-second displacement against every original rail rule.
+
+    Pure: evaluates against ``state`` without mutating it.  ``position``
+    overrides the starting coordinate for slot-planning BFS nodes (the
+    simulation state only carries the booked water/weather account).  The
+    committed ``move`` entry and the planner share this exact path so
+    planning never uses a looser rule set than execution.
+    """
+    config = state['rail_config']
+    pos = dict(state['position'] if position is None else position)
     reasons = gates(state, ignore_drive=correction)
-    pos, delta, config = state['position'], data['delta'], state['rail_config']
-    require(pos is not None, 'POSITION_UNKNOWN')
-    direction = item['direction']
-    end = {side: pos[side]+delta[side] for side in SIDES}
+    end = {side: pos[side] + delta[side] for side in SIDES}
     before = direction*(pos['L']-pos['R'])
     after = direction*(end['L']-end['R'])
     if not any(delta.values()):
@@ -136,16 +136,37 @@ def move(state, action, data, version):
                 if delta[side] else Fraction(0) for side, lead in zip(SIDES, (after, -after))}
     reasons.extend(f'TRACTION_{side}' for side in SIDES if traction[side] > config['drive_limit'][side])
     trial = dict(candidate=end, skew=abs(after), traction=traction, loads=result)
+    meta = dict(before=pos, end=end, before_skew=before, after_skew=after)
+    return reasons, trial, meta
+
+
+def move(state, action, data, version):
+    item = order(state, data)
+    correction = action == 'align'
+    require(data['segment'] == item['last_segment']+1, 'SEGMENT_SEQUENCE')
+    require(item['status'] == ('SUSPENDED' if correction else 'ACTIVE'), 'ORDER_STATUS')
+    if correction:
+        incident = state['open'].get('DRIVE')
+        require(incident and incident['generation'] == data['generation'], 'INCIDENT_GENERATION', 4)
+        require(state['drive']['located'] and state['drive']['repaired'], 'DRIVE_EVIDENCE')
+    require(state['position'] is not None, 'POSITION_UNKNOWN')
+    reasons, trial, meta = evaluate_move_rules(state, item['direction'], data['delta'],
+                                               correction=correction)
+    end = meta['end']
     if reasons:
         raise Error(3, *reasons, **trial)
-    actual = data['actual'] if action == 'interrupt' else delta
+    if action == 'step':
+        enforce_slot_margin(state, item, data, end)
+    actual = data['actual'] if action == 'interrupt' else data['delta']
     if actual is not None:
-        require(all(0 <= actual[side]*direction <= delta[side]*direction for side in SIDES), 'ACTUAL_RANGE')
-    position = None if actual is None else {side: pos[side]+actual[side] for side in SIDES}
+        require(all(0 <= actual[side]*item['direction'] <= data['delta'][side]*item['direction'] for side in SIDES), 'ACTUAL_RANGE')
+    position = None if actual is None else {side: state['position'][side]+actual[side] for side in SIDES}
     row = dict(**trial, order_id=data['order_id'], segment=data['segment'], version=version,
-               action=action, before=pos, planned=delta, actual=actual, position=position)
+               action=action, before=state['position'], planned=data['delta'], actual=actual, position=position)
     state['segments'][str(version)] = row
     state['position'], item['last_segment'] = position, data['segment']
+    if action == 'step' and item.get('arrangement') is not None:
+        item['slot_used'] = item.get('slot_used', 0) + 1
     if action == 'interrupt':
         state['drive'] = dict(segment_version=version, located=False, repaired=False)
         item['status'], state['rail_state'] = 'SUSPENDED', 'FAULT' if not at_end(state) else 'AT_END'
@@ -161,6 +182,231 @@ def arrive(state, item):
         item['status'], state['active'], state['rail_state'] = 'ARRIVED', None, 'AT_END'
     else:
         item['status'], state['rail_state'] = 'ACTIVE', 'TRAVELLING'
+
+
+def endpoint_key(config, target):
+    return '0' if target == 0 else str(config['length'])
+
+
+def _forecast_layers(state, slots):
+    """One throwaway simulation snapshot per slot boundary.
+
+    Zone water and wind evolve only through the forecast beats annotated
+    before a slot, so that evolution is choice-independent and is computed
+    once here with the real storm/membrane arithmetic.  The live state is
+    never touched.
+    """
+    layers = [deepcopy(state)]
+    for index, slot in enumerate(slots, start=1):
+        sim = deepcopy(layers[-1])
+        forecast = slot.get('forecast')
+        if forecast is not None:
+            beat = sim['beat'] + 1
+            if state.get('mode') == 'joint' and 'membrane_config' in sim:
+                storm.tick(sim, dict(beat=beat, wind=forecast['wind'], rain=forecast['rain']),
+                           900000 + index)
+            else:
+                sim['weather'][str(beat)] = dict(wind=forecast['wind'], version=900000 + index)
+                sim['beat'] = beat
+        layers.append(sim)
+    return layers
+
+
+def _reconstruct(parents, key):
+    chain = []
+    while parents[key] is not None:
+        previous, choice, second, detail = parents[key]
+        chain.append(dict(second=second, magnitudes=choice, **detail))
+        key = previous
+    chain.reverse()
+    return chain
+
+
+def find_completion(state, target, slots, start_position=None):
+    """BFS over the per-second amplitude menus toward one endpoint.
+
+    Each slot lets both sides independently pick one listed magnitude; the
+    signed displacement follows the chosen endpoint direction.  A joint
+    (0, 0) choice is a wait: it consumes the second but records no segment.
+    Every transition is judged by ``evaluate_move_rules`` on the water/weather
+    account of that slot, so wheel reactions and traction are recomputed per
+    second rather than frozen at period start.  Both sides must reach the
+    endpoint together; a one-sided arrival is never a solution.
+
+    Returns ``dict(earliest, arrangement)`` or ``None`` when the endpoint is
+    unreachable within the supplied slots.  Pure: the input state is copied.
+    """
+    config = state['rail_config']
+    direction = 1 if target == config['length'] else -1
+    start = dict(state['position'] if start_position is None else start_position)
+    if all(start[side] == target for side in SIDES):
+        return dict(earliest=0, arrangement=[])
+    layers = _forecast_layers(state, slots)
+    start_key = tuple(start[side] for side in SIDES)
+    parents = {start_key: None}
+    frontier = {start_key}
+    for second, slot in enumerate(slots, start=1):
+        sim = layers[second]
+        menus = slot['amplitudes']
+        next_frontier = set()
+        for key in frontier:
+            position = dict(zip(SIDES, key))
+            for magnitude_l in menus:
+                for magnitude_r in menus:
+                    magnitudes = {'L': magnitude_l, 'R': magnitude_r}
+                    if magnitude_l == 0 and magnitude_r == 0:
+                        reasons = gates(sim)
+                        after = direction*(position['L']-position['R'])
+                        detail = dict(wait=True, delta={s: Fraction(0) for s in SIDES},
+                                      position=dict(position), skew=abs(after),
+                                      traction={s: Fraction(0) for s in SIDES})
+                    else:
+                        delta = {side: direction*magnitudes[side] for side in SIDES}
+                        reasons, trial, meta = evaluate_move_rules(sim, direction, delta,
+                                                                   position=position)
+                        detail = dict(wait=False, delta=delta, position=trial['candidate'],
+                                      skew=trial['skew'], traction=trial['traction'])
+                    if reasons:
+                        continue
+                    end_key = tuple(detail['position'][side] for side in SIDES)
+                    if end_key not in parents:
+                        parents[end_key] = (key, magnitudes, second, detail)
+                    next_frontier.add(end_key)
+                    if all(detail['position'][side] == target for side in SIDES):
+                        return dict(earliest=second, arrangement=_reconstruct(parents, end_key))
+        frontier = next_frontier
+        if not frontier:
+            return None
+    return None
+
+
+def inquire(state, slots):
+    """Read-only period inquiry: earliest handover second and a replayable
+    per-second arrangement for every reachable endpoint.  Moves nothing."""
+    require('rail_config' in state and state.get('position') is not None, 'POSITION_UNKNOWN')
+    config = state['rail_config']
+    endpoints = {}
+    for target in (0, config['length']):
+        found = find_completion(state, target, slots)
+        key = endpoint_key(config, target)
+        if found is None:
+            endpoints[key] = dict(target=target, reachable=False, earliest_second=None, arrangement=[])
+        else:
+            endpoints[key] = dict(target=target, reachable=True,
+                                  earliest_second=found['earliest'], arrangement=found['arrangement'])
+    active = state.get('active')
+    active_item = state.get('orders', {}).get(active) if active else None
+    original_target = active_item['target'] if active_item else None
+    ranked = []
+    for target in (0, config['length']):
+        report = endpoints[endpoint_key(config, target)]
+        if report['reachable']:
+            keeps_original = original_target is not None and target == original_target
+            ranked.append((report['earliest_second'], 0 if keeps_original else 1, target))
+    # Stable default: fastest joint handover; equal seconds keep the original
+    # destination first; endpoint order is the final deterministic tie-break.
+    default_target = min(ranked, key=lambda item: (item[0], item[1], endpoint_key(config, item[2]))) [2] \
+        if ranked else None
+    return dict(active_order=active, original_target=original_target,
+                default_target=default_target,
+                default_rule='EARLIEST_HANDOVER_TIE_KEEP_ORIGINAL',
+                endpoints=endpoints, slots=slots, gates=gates(state), wind=wind(state),
+                position=dict(state['position']), water=dict(state.get('water', {})))
+
+
+# Natural Python entry name for the read-only 查期 (CLI: ``rail plan``).
+plan = inquire
+
+
+def enforce_slot_margin(state, item, data, end):
+    """Gate a normal step against the confirmed slot arrangement.
+
+    A step must first be a legal move under the original rules and pick
+    amplitudes from the current second's menu.  Afterwards there must still
+    be a joint completion inside the seconds left in the confirmed route's
+    committed deadline, recomputed from the booked water/position account.
+    Rejection raises before any position, segment or slot counter advances.
+    """
+    arrangement = item.get('arrangement')
+    if arrangement is None:
+        return
+    slots = arrangement['slots']
+    used = item.get('slot_used', 0)
+    deadline = arrangement['deadline']
+    require(used < len(slots) and used + 1 <= deadline, 'SLOT_EXHAUSTED', 3,
+            slot=used + 1, deadline=deadline)
+    slot = slots[used]
+    menu = set(slot['amplitudes'])
+    for side in SIDES:
+        if abs(data['delta'][side]) not in menu:
+            raise Error(3, 'SLOT_AMPLITUDE', slot=used + 1, side=side,
+                        amplitude=str(data['delta'][side]),
+                        menu=[str(value) for value in slot['amplitudes']])
+    if all(end[side] == item['target'] for side in SIDES):
+        return
+    remaining_seconds = deadline - (used + 1)
+    candidate = {side: end[side] for side in SIDES}
+    if remaining_seconds <= 0:
+        raise Error(3, 'SLOT_MARGIN', slot=used + 1, remaining_seconds=0, candidate=candidate)
+    tail = slots[used + 1:deadline]
+    if find_completion(state, item['target'], tail, start_position=end) is None:
+        raise Error(3, 'SLOT_MARGIN', 'NO_COMPLETION_IN_SLOTS', slot=used + 1,
+                    remaining_seconds=remaining_seconds, candidate=candidate,
+                    remaining_slots=len(tail))
+
+
+def reroute(state, data):
+    """Confirmed in-transit re-routing (the committed 改派手续).
+
+    Recomputes both-end feasibility from the current booked account.  Keeping
+    the original target only attaches the slot budget to the existing order
+    (order id and segment numbering continue).  Switching to the opposite end
+    closes the original order's walking qualification in this same transaction
+    and lets a new order id take over the current position, preserving the
+    old target, its segment record and the two-order handover link.  The
+    acceptance itself never moves the roof or adds a segment.
+    """
+    key = data['order_id']
+    item = state['orders'].get(key)
+    require(state.get('active') == key and item is not None, 'NO_MATCHING_ORDER')
+    require(item.get('status') == 'ACTIVE', 'ORDER_STATUS')
+    gate_reasons = gates(state)
+    require(not gate_reasons, 'REROUTE_GATE', 3, reasons=gate_reasons)
+    config = state['rail_config']
+    target = data['target']
+    require(target in (0, config['length']), 'TARGET_ENDPOINT')
+    slots = data['slots']
+    inquiry = inquire(state, slots)
+    report = inquiry['endpoints'][endpoint_key(config, target)]
+    require(report['reachable'] and report['earliest_second'] > 0,
+            'REROUTE_TARGET_UNREACHABLE', 3, inquiry=inquiry,
+            requested=endpoint_key(config, target))
+    deadline = report['earliest_second']
+    plan = report['arrangement']
+    arrangement = dict(slots=slots, target=target, deadline=deadline, plan=plan,
+                       default_target=inquiry['default_target'])
+    new_id = data['new_order_id']
+    at = {side: state['position'][side] for side in SIDES}
+    if target == item['target']:
+        require(new_id is None, 'REROUTE_CONTINUE_WITHOUT_NEW_ORDER', 3)
+        item['arrangement'] = arrangement
+        item['slot_used'] = 0
+        return dict(mode='CONTINUE', order_id=key, target=target, deadline=deadline,
+                    default_target=inquiry['default_target'], arrangement=plan,
+                    handover=None)
+    require(new_id, 'NEW_ORDER_ID_REQUIRED', 2)
+    require(new_id != key and new_id not in state['orders'], 'ORDER_EXISTS')
+    item['status'] = 'HANDED_OVER'
+    item['handover'] = dict(to_order=new_id, at=at)
+    new_item = dict(target=target, direction=1 if target == config['length'] else -1,
+                    status='ACTIVE', last_segment=0, slot_used=0, arrangement=arrangement,
+                    handover=dict(from_order=key, at=at))
+    state['orders'][new_id] = new_item
+    state['active'] = new_id
+    state['rail_state'] = 'TRAVELLING'
+    return dict(mode='TURNBACK', old_order=key, new_order=new_id, target=target,
+                deadline=deadline, default_target=inquiry['default_target'],
+                arrangement=plan, handover=dict(from_order=key, to_order=new_id, at=at))
 
 
 def locate(state, data):
