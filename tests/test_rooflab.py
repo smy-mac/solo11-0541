@@ -7,6 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Barrier, Thread
 import unittest
+from fractions import Fraction
 
 import rooflab
 from rooflab import audit, membrane, rail, storm
@@ -334,3 +335,267 @@ class RoofTests(unittest.TestCase):
         self.store.db.execute('PRAGMA user_version=99')
         with self.assertRaisesRegex(Error, 'SCHEMA_VERSION'):
             self.store.init()
+
+
+SYNC = 'L:1111;R:1111'
+STAGGER = 'L:2200;R:0022'
+
+
+class SharedPowerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / 'roof.sqlite'
+        self.store = Store(self.path)
+        self.addCleanup(self.store.db.close)
+        self.store.init()
+
+    def fresh(self, name, position=6, shared_power=12, **kwargs):
+        run = Handover(self.store, name)
+        run.send('storm.setup', **joint_setup(position, shared_power=shared_power, **kwargs))
+        return run
+
+    def assert_reject(self, run, reason, action, **data):
+        # Drive the store directly so the full rejected receipt is available,
+        # including its business reasons and diagnostic quantities.
+        run.index += 1
+        envelope = dict(case_id=run.name, command_id=f'{run.name}:reject:{run.index}',
+                        expected_version=run.version, data=data)
+        receipt = run.store.command(action, envelope)
+        self.assertEqual(receipt['decision'], 'REJECTED')
+        self.assertEqual(receipt['code'], 3)
+        self.assertIn(reason, receipt['reasons'])
+        return receipt
+
+    @staticmethod
+    def fq(value):
+        """Accepted receipts round-trip through JSON, so Fractions arrive as n/d strings."""
+        if isinstance(value, dict):
+            return {key: SharedPowerTests.fq(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [SharedPowerTests.fq(item) for item in value]
+        fraction = Fraction(value)
+        return f'{fraction.numerator}/{fraction.denominator}'
+
+    @staticmethod
+    def decimal_wire(position):
+        """Locate positions use the strict decimal wire format, never n/d text."""
+        return {side: str(float(Fraction(value))) for side, value in position.items()}
+
+    def call_cli(self, *args, code=0):
+        result = subprocess.run(
+            [sys.executable or shutil.which('python3') or str(Path('/proc/self/exe').resolve()),
+             '-B', '-m', 'rooflab', '--db', str(self.path), *args],
+            cwd=ROOT, text=True, capture_output=True)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    def fixture(self, domain, verb, name, code=0):
+        return self.call_cli(domain, verb, str(ROOT / 'fixtures' / (name + '.json')), code=code)
+
+    def test_query_ranks_schedules_and_consumes_no_segment(self):
+        run = self.fresh('query')
+        run.start()
+        before = run.version
+        result = run.schedules(1, 1)
+        # The read-only query returns live Fractions and leaves the case
+        # version and segment ledger untouched.
+        self.assertEqual(run.version, before)
+        self.assertEqual(run.snapshot()['segments'], {})
+        self.assertEqual(result['shared_power'], Fraction(12))
+        self.assertEqual(result['recommended'], SYNC)
+        self.assertEqual(result['basis'], ('CORRECTION_WINDOW_FIRST', 'PEAK_POWER_SECOND'))
+        by_token = {plan['schedule']: plan for plan in result['schedules']}
+        self.assertEqual(by_token[SYNC]['peak_power'], Fraction(12))
+        self.assertEqual(by_token[SYNC]['correction_window'], Fraction(0))
+        self.assertEqual(by_token[STAGGER]['peak_power'], Fraction(8))
+        self.assertEqual(by_token[STAGGER]['correction_window'], Fraction(1))
+        # Default basis: smallest outage correction window wins even though its
+        # peak power is higher; the lower-peak alternative stays submittable.
+        self.assertLess(by_token[SYNC]['correction_window'], by_token[STAGGER]['correction_window'])
+
+    def test_named_schedule_step_delivers_requested_displacement(self):
+        run = self.fresh('step')
+        run.start()
+        receipt = run.shared_move(1, STAGGER)['result']
+        self.assertEqual(receipt['schedule'], STAGGER)
+        self.assertEqual(receipt['position'], self.fq(pair(7, 7)))
+        self.assertEqual(receipt['peak_power'], self.fq(8))
+        self.assertEqual(len(receipt['slots']), 4)
+        self.assertEqual(run.snapshot()['orders']['travel']['last_segment'], 1)
+        self.assertFalse(audit.audit(self.store, 'step')['differences'])
+
+    def test_plain_step_cannot_bypass_shared_supply(self):
+        run = self.fresh('plain')
+        run.start()
+        self.assert_reject(run, 'SCHEDULE_REQUIRED', 'rail.step',
+                           order_id='travel', segment=1, delta=pair(1, 1))
+        self.assertEqual(run.snapshot()['segments'], {})
+        # A schedule whose slot power exceeds the common feed is refused too.
+        low = self.fresh('low', shared_power=10)
+        low.start()
+        self.assert_reject(low, 'SHARED_POWER', 'rail.step', order_id='travel',
+                           segment=1, delta=pair(1, 1), schedule=SYNC)
+
+    def test_parallel_outage_reports_from_one_opening_balance_or_align(self):
+        for name, token, expect in ((SYNC, SYNC, pair(Fraction(13, 2), Fraction(13, 2))),
+                                    (STAGGER, STAGGER, pair(Fraction(7), Fraction(6)))):
+            run = self.fresh(name)
+            run.start()
+            cut = run.shared_move(1, token, action='interrupt', evidence=True,
+                                  cut_time='0.5', actual=None)['result']
+            self.assertEqual(cut['cut_time'], self.fq(Fraction(1, 2)))
+            self.assertEqual(cut['position'], self.fq(expect))
+            self.assertEqual(run.snapshot()['orders']['travel']['status'], 'SUSPENDED')
+            locate = run.send('rail.locate', evidence=True, generation=1,
+                              position=self.decimal_wire(cut['position']), repaired=True)
+            if token == STAGGER:
+                # The lagging side must be realigned before travel can resume.
+                fixed = run.move(2, 0, 1, action='align', generation=1)
+                self.assertEqual(fixed['result']['traction'], self.fq(pair(0, 6)))
+                run.clear(fixed['references'], 'DRIVE', action='rail.clear')
+            else:
+                # An aligned outage is closed straight through locate + review.
+                self.assertEqual(locate['position'], self.fq(expect))
+                run.clear(run.snapshot()['references'], 'DRIVE', action='rail.clear')
+            run.resume()
+            state = run.snapshot()
+            self.assertEqual(len(state['incidents']['DRIVE']), 1)
+            self.assertNotIn('DRIVE', state['open'])
+            facts_before = self.store.db.execute(
+                'SELECT COUNT(*) FROM facts WHERE case_id=?', (name,)).fetchone()[0]
+            # Redelivery of the accepted outage receipt adds neither a segment
+            # nor another incident generation.
+            original = next(request for request in run.requests if request[0] == 'rail.interrupt')
+            again = self.store.command(*original)
+            alias = self.store.command('rail.interrupt',
+                                       dict(original[1], command_id=f'{name}-redeliver'))
+            self.assertEqual(again['commit'], alias['commit'])
+            self.assertEqual(self.store.db.execute(
+                'SELECT COUNT(*) FROM facts WHERE case_id=?', (name,)).fetchone()[0], facts_before)
+            self.assertEqual(len(state['incidents']['DRIVE']), 1)
+            self.assertFalse(audit.audit(self.store, name)['differences'])
+
+    def test_outage_may_fall_inside_a_slot_and_conflicts_reject_whole_report(self):
+        run = self.fresh('inslot')
+        run.start()
+        cut = run.shared_move(1, STAGGER, action='interrupt', evidence=True,
+                              cut_time='0.125', actual=None)['result']
+        self.assertEqual(cut['position'], self.fq(pair(Fraction(25, 4), 6)))
+        self.assertEqual(cut['actual'], self.fq(pair(Fraction(1, 4), 0)))
+        # A measured displacement incompatible with the named prefix rejects
+        # everything: position, segment number and incidents stay unchanged.
+        other = self.fresh('conflict')
+        other.start()
+        version = other.version
+        receipt = self.assert_reject(
+            other, 'ACTUAL_PREFIX_CONFLICT', 'rail.interrupt', order_id='travel', segment=1,
+            delta=pair(1, 1), schedule=SYNC, source_id='exercise', evidence_id='conflict-e',
+            cut_time='0.5', actual=pair(1, 0))
+        self.assertEqual(receipt['quantities']['prefix'], self.fq(pair(Fraction(1, 2), Fraction(1, 2))))
+        self.assertEqual(other.version, version)
+        self.assertEqual(other.snapshot()['segments'], {})
+        self.assertNotIn('DRIVE', other.snapshot()['open'])
+
+    def test_asymmetric_request_feasible_and_slow_zone_cap_infeasible(self):
+        run = self.fresh('asym', position=4)
+        run.start()
+        result = run.schedules('1.5', 1)
+        self.assertTrue(result['schedules'])
+        # The textbook arrangement: sync at 2 m/s for half a second, then the
+        # left side alone for one slot, then one idle slot.
+        textbook = 'L:2220;R:2200'
+        self.assertIn(textbook, {plan['schedule'] for plan in result['schedules']})
+        token = result['recommended']
+        receipt = run.shared_move(1, token, left='1.5', right=1)['result']
+        self.assertEqual(receipt['position'], self.fq(pair(Fraction(11, 2), 5)))
+
+    def test_textbook_asymmetric_token_submits_to_expected_endpoint(self):
+        run = self.fresh('textbook', position=4)
+        run.start()
+        textbook = 'L:2220;R:2200'
+        receipt = run.shared_move(1, textbook, left='1.5', right=1)['result']
+        self.assertEqual(receipt['schedule'], textbook)
+        self.assertEqual(receipt['position'], self.fq(pair(Fraction(11, 2), 5)))
+        self.assertEqual(receipt['slots'][0]['speeds'], pair(2, 2))
+        self.assertEqual(receipt['slots'][2]['speeds'], pair(2, 0))
+        self.assertEqual(receipt['slots'][3]['speeds'], pair(0, 0))
+        self.assertFalse(audit.audit(self.store, 'textbook')['differences'])
+        # Both sides must reach the closed slow-zone boundary at 8 m, which
+        # forces a full second at <=1 m/s fully overlapped, over the 10 kN cap.
+        blocked = self.fresh('blocked', position=7, shared_power=10)
+        blocked.start()
+        self.assertEqual(blocked.schedules(1, 1)['schedules'], [])
+        self.assertIsNone(blocked.schedules(1, 1)['recommended'])
+
+    def test_wet_reactions_reprice_the_schedule_while_earlier_facts_stand(self):
+        run = self.fresh('wet', position=5, gutter_capacity=10)
+        run.start()
+        run.shared_move(1, run.schedules(1, 1)['recommended'])
+        self.assertEqual(run.snapshot()['position'], pair(Fraction(6), Fraction(6)))
+        run.tick(1, 4, 0, 2)
+        state = run.snapshot()
+        self.assertEqual(state['water']['1'], Fraction(6, 5))
+        self.assertEqual(rail.loads(state)['reactions'],
+                         pair(Fraction(69, 10), Fraction(63, 10)))
+        self.assertEqual(rail.gates(state), [])
+        # The dry-era synchronous schedule now peaks at 13.2 kN and disappears
+        # from the feasible set; submitting it by name is rejected.
+        wet = run.schedules(1, 1)
+        self.assertNotIn(SYNC, {plan['schedule'] for plan in wet['schedules']})
+        version = run.version
+        self.assert_reject(run, 'SHARED_POWER', 'rail.step', order_id='travel', segment=2,
+                           delta=pair(1, 1), schedule=SYNC)
+        self.assertEqual(run.version, version)
+        self.assertEqual(len(run.snapshot()['segments']), 1)
+        self.assertEqual(storm.latest_tick(run.snapshot())['beat'], 1)
+        # A freshly queried staggered schedule still completes the segment.
+        receipt = run.shared_move(2, wet['recommended'])['result']
+        self.assertEqual(receipt['position'], self.fq(pair(7, 7)))
+        self.assertLessEqual(Fraction(receipt['peak_power']), Fraction(12))
+        self.assertFalse(audit.audit(self.store, 'wet')['differences'])
+
+    def test_schedule_identity_is_pinned_and_cannot_be_silently_swapped(self):
+        run = self.fresh('pin')
+        run.start()
+        # Naming a token whose speeds do not cover the requested delta is a
+        # mismatch rejection rather than a quiet substitution.
+        self.assert_reject(run, 'SCHEDULE_DELTA_MISMATCH', 'rail.step', order_id='travel',
+                           segment=1, delta=pair(1, 0), schedule=STAGGER)
+        self.assertEqual(run.snapshot()['segments'], {})
+        # The outage proof records the named token, so two different tokens can
+        # never be made to point at the same stored half-second position.
+        first = run.shared_move(1, SYNC, action='interrupt', evidence=True,
+                                cut_time='0.5', actual=None)['result']
+        self.assertEqual(first['position'], self.fq(pair(Fraction(13, 2), Fraction(13, 2))))
+        self.assertEqual(first['schedule'], SYNC)
+
+    def test_legacy_benches_and_unconfigured_joint_keep_old_path(self):
+        # Plain joint bench without shared supply: query refused, plain step works.
+        run = Handover(self.store, 'legacy-joint')
+        run.send('storm.setup', **joint_setup(6))
+        run.start()
+        with self.assertRaisesRegex(Error, 'SHARED_POWER_NOT_CONFIGURED'):
+            run.schedules(1, 1)
+        receipt = run.move(1)['result']
+        self.assertEqual(receipt['position'], self.fq(pair(7, 7)))
+        self.assertNotIn('schedule', receipt)
+
+    def test_cli_schedule_query_and_step_fixtures(self):
+        for name in ('joint-shared', 'joint-shared-start'):
+            verb, fixture = ('storm', 'setup') if name == 'joint-shared' else ('rail', 'start')
+            self.fixture(verb, fixture, name)
+        query = self.call_cli('rail', 'schedule', str(ROOT / 'fixtures' / 'joint-shared-query.json'))
+        self.assertEqual(query['decision'], 'QUERIED')
+        self.assertEqual(query['recommended'], SYNC)
+        self.assertEqual(self.call_cli('rail', 'query', 'joint-shared')['version'], 2)
+        step = self.fixture('rail', 'step', 'joint-shared-step')['quantities']['result']
+        self.assertEqual(step['position'], pair('7/1', '7/1'))
+        self.assertEqual(step['schedule'], STAGGER)
+        self.assertEqual(self.call_cli('audit', 'joint-shared')['differences'], [])
+        # Schedule fields are rejected at the wire on a pure rail-only bench,
+        # which keeps the strict three-field step schema.
+        self.fixture('rail', 'setup', 'rail')
+        self.fixture('rail', 'start', 'rail-start')
+        refusal = self.fixture('rail', 'step', 'rail-schedule-step', code=2)
+        self.assertEqual(refusal['reasons'], ['INVALID_FIELDS'])

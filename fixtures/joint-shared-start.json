@@ -1,0 +1,9 @@
+{
+  "case_id": "joint-shared",
+  "command_id": "joint-shared-start",
+  "expected_version": 1,
+  "data": {
+    "order_id": "travel",
+    "target": 10
+  }
+}

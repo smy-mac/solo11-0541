@@ -1,0 +1,14 @@
+{
+  "case_id": "joint-shared",
+  "command_id": "joint-shared-step",
+  "expected_version": 2,
+  "data": {
+    "order_id": "travel",
+    "segment": 1,
+    "delta": {
+      "L": 1,
+      "R": 1
+    },
+    "schedule": "L:2200;R:0022"
+  }
+}

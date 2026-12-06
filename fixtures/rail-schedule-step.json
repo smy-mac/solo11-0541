@@ -1,0 +1,14 @@
+{
+  "case_id": "rail",
+  "command_id": "rail-schedule-step",
+  "expected_version": 2,
+  "data": {
+    "order_id": "travel",
+    "segment": 1,
+    "delta": {
+      "L": 1,
+      "R": 1
+    },
+    "schedule": "L:1111;R:1111"
+  }
+}

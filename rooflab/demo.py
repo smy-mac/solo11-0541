@@ -2,7 +2,7 @@
 from .model import Error
 
 
-def joint_setup(position=6, engaged=False):
+def joint_setup(position=6, engaged=False, shared_power=None, gutter_capacity=1):
     zone = dict(length=10, alpha='0.001', reference=20, tension=10, minimum=8,
                 stiffness=10, dry=6, base=2, q=1, max_sag=1, area=1, drain=4, beta=2)
     config = dict(length=10, slow_zone=2, fast_speed=2, slow_speed=1, skew_limit=1, mu=1,
@@ -11,9 +11,12 @@ def joint_setup(position=6, engaged=False):
                   wheel_limit={side: dict(front=8, rear=8) for side in 'LR'},
                   drive_limit=pair(12, 12), wind_limit=2, lock_coefficient=pair(1, 1),
                   lock_limit=pair(15, 15))
+    if shared_power is not None:
+        config['shared_power'] = shared_power
     return dict(mode='joint', rail_config=config, position=pair(position, position), engaged=engaged,
                 membrane_config={'1': zone.copy(), '2': zone.copy()}, temperatures=zones(20, 20),
-                water=zones(0, 0), gutter_config=dict(capacity=1, outflow=1), gutter=0, wind=2)
+                water=zones(0, 0), gutter_config=dict(capacity=gutter_capacity, outflow=1),
+                gutter=0, wind=2)
 
 
 def pair(left, right):
@@ -56,6 +59,21 @@ class Handover:
         code = kwargs.pop('code', 0)
         return self.send('rail.'+action, code=code, order_id='travel', segment=segment,
                          delta=pair(left, right), **kwargs)
+
+    def schedules(self, left=1, right=1):
+        """Read-only schedule feasibility query; the case version is unchanged."""
+        before = self.version
+        result = self.store.command('rail.schedule', dict(
+            case_id=self.name, command_id=f'{self.name}:query:{self.index+1}',
+            expected_version=self.version,
+            data=dict(order_id='travel', delta=pair(left, right))))
+        assert self.version == before
+        return result
+
+    def shared_move(self, segment, schedule, left=1, right=1, action='step', **kwargs):
+        code = kwargs.pop('code', 0)
+        return self.send('rail.'+action, code=code, order_id='travel', segment=segment,
+                         delta=pair(left, right), schedule=schedule, **kwargs)
 
     def tick(self, beat, first=0, second=0, wind=2):
         return self.send('storm.tick', evidence=True, beat=beat, rain=zones(first, second), wind=wind)

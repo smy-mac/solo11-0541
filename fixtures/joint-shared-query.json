@@ -1,0 +1,12 @@
+{
+  "case_id": "joint-shared",
+  "command_id": "joint-shared-query",
+  "expected_version": 2,
+  "data": {
+    "order_id": "travel",
+    "delta": {
+      "L": 1,
+      "R": 1
+    }
+  }
+}

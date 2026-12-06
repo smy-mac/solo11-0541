@@ -10,7 +10,7 @@ from .model import Error, dump, read, require
 from .store import Store
 
 DOMAINS = {
-    'rail': ('start', 'step', 'interrupt', 'locate', 'align', 'resume', 'lock', 'unlock', 'clear'),
+    'rail': ('start', 'step', 'interrupt', 'locate', 'align', 'resume', 'lock', 'unlock', 'clear', 'schedule'),
     'membrane': ('temperature', 'observe-water', 'clear'),
     'storm': ('tick', 'service', 'clear'),
 }
@@ -81,6 +81,9 @@ def main(argv=None):
                 result = demo.demo(store)
             elif args.domain == 'audit':
                 result = audit.audit(store, args.case)
+            elif getattr(args, 'verb', None) == 'schedule':
+                # Read-only feasibility query: no segment number is consumed.
+                result = store.command('rail.schedule', read(args.file.read_text(encoding='utf-8')))
             elif hasattr(args, 'case'):
                 result = query(store, args)
             else:

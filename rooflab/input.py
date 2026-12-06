@@ -1,6 +1,7 @@
 """Wire schemas shared by command execution and replay."""
+import re
 from functools import partial
-from .model import Error, SIDES, ZONES, boolean, fields, ident, integer, mapping, number, require
+from .model import Error, SIDES, ZONES, boolean, fields, ident, integer, mapping, number, optional, require
 
 CAUSES = ('SLACK', 'SAG_CURRENT', 'SAG_PEAK', 'OVERFLOW', 'WHEEL_LOAD', 'LOCK_LOAD', 'DRIVE')
 EVIDENCE = dict(source_id=ident, evidence_id=ident)
@@ -9,6 +10,12 @@ EVIDENCE = dict(source_id=ident, evidence_id=ident)
 def known_causes(value, convert):
     require(type(value) is dict and set(value) <= set(CAUSES), 'INVALID_INCIDENTS', 2)
     return {key: convert(item) for key, item in value.items()}
+
+
+def schedule_id(value):
+    require(type(value) is str and bool(re.fullmatch(r'L:[0-2]{4};R:[0-2]{4}', value)),
+            'INVALID_SCHEDULE', 2)
+    return value
 
 
 def schema(action, mode, stored=False):
@@ -25,6 +32,9 @@ def schema(action, mode, stored=False):
                 front_share=mapping(SIDES, ratio), wheel_limit=mapping(SIDES, mapping(('front','rear'), positive)),
                 drive_limit=mapping(SIDES, positive), wind_limit=positive,
                 lock_coefficient=sides, lock_limit=mapping(SIDES, positive))
+    if mode == 'joint':
+        # Shared supply is opt-in: legacy joint benches omit the field entirely.
+        rail['shared_power'] = optional(positive)
     zone = dict(length=positive, alpha=q, reference=partial(q, signed=True), tension=q,
                 minimum=positive, stiffness=q, dry=q, base=q, q=positive, max_sag=positive,
                 area=positive, drain=q, beta=q)
@@ -34,7 +44,18 @@ def schema(action, mode, stored=False):
     gutter_setup = dict(gutter_config=partial(fields, schema=dict(capacity=positive, outflow=q)),
                         gutter=q, wind=wind)
     order = dict(order_id=ident)
-    step = dict(**order, segment=integer, delta=delta)
+    step_core = dict(**order, segment=integer, delta=delta)
+    # Schedule-bound movement is only accepted on joint benches with shared
+    # supply; legacy benches keep the strict plain step shape and must reject
+    # any schedule-related fields at the wire boundary.
+    if mode == 'joint':
+        step = dict(**step_core, schedule=optional(schedule_id))
+        interrupt = dict(**step, **EVIDENCE,
+                         actual=lambda v: None if v is None else delta(v),
+                         cut_time=optional(q))
+    else:
+        step = dict(**step_core)
+        interrupt = dict(**step, **EVIDENCE, actual=lambda v: None if v is None else delta(v))
     observation = dict(**EVIDENCE, observation=integer)
     reference = partial(fields, schema=dict(generation=integer, reference=integer))
     actions = {
@@ -42,10 +63,11 @@ def schema(action, mode, stored=False):
         'membrane.setup': membrane_setup,
         'storm.setup': dict(**gutter_setup, **(dict(**rail_setup, **membrane_setup) if mode == 'joint' else {})),
         'rail.start': dict(**order, target=q), 'rail.step': step,
-        'rail.interrupt': dict(**step, **EVIDENCE, actual=lambda v: None if v is None else delta(v)),
-        'rail.align': dict(**step, generation=integer),
+        'rail.interrupt': interrupt,
+        'rail.align': dict(**step_core, generation=integer),
         'rail.locate': dict(**EVIDENCE, generation=integer, position=sides, repaired=boolean),
         'rail.resume': order, 'rail.lock': {}, 'rail.unlock': {},
+        'rail.schedule': dict(**order, delta=delta),
         'membrane.temperature': dict(**observation, temperatures=mapping(ZONES, temp)),
         'membrane.observe-water': dict(**observation, water=zones),
         'storm.tick': dict(**EVIDENCE, beat=integer, wind=wind,

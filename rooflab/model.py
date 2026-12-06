@@ -75,8 +75,28 @@ def number(value, *, signed=False, positive=False, ratio=False, unknown=False, s
     return q
 
 
+class _Optional:
+    """Marker for a field that may be omitted from an otherwise strict object."""
+
+    def __init__(self, convert):
+        self.convert = convert
+
+
+def optional(convert):
+    return _Optional(convert)
+
+
 def fields(value, schema):
-    return {k: schema[k](v) for k, v in obj(value, schema).items()}
+    require(type(value) is dict and value.keys() <= set(schema), 'INVALID_FIELDS', 2,
+            expected=list(key for key in schema if not isinstance(schema[key], _Optional)))
+    result = {}
+    for key, convert in schema.items():
+        if isinstance(convert, _Optional):
+            if key in value:
+                result[key] = convert.convert(value[key])
+        else:
+            result[key] = convert(value[key])
+    return result
 
 
 def mapping(keys, convert):

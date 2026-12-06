@@ -3,7 +3,7 @@ import json
 import sqlite3
 from fractions import Fraction
 
-from . import coordination
+from . import coordination, rail as rail_module
 from .input import schema
 from .model import Error, dump, fields, ident, integer, require
 
@@ -162,6 +162,12 @@ class Store:
         else:
             mode = case['mode'] if case else domain
         data = fields(supplied, schema(action, mode))
+        if action == 'rail.schedule':
+            # Feasibility queries settle nothing: no fact, no version, no receipt identity.
+            require(mode == 'joint', 'CASE_UNKNOWN_OR_MODE', 2)
+            state = self.load(case)
+            return dict(case_id=case_id, decision='QUERIED', version=case['version'],
+                        **rail_module.query_schedule(state, data))
         raw = dump(data)
         identity = dump(dict(action=action, mode=mode, case_id=case_id,
                              expected_version=envelope['expected_version'], data=data))
@@ -216,6 +222,12 @@ def business_keys(action, data):
         keys.append(('beat', str(data['beat'])))
     if 'segment' in data:
         keys.append(('segment', dump([data['order_id'], data['segment']])))
+        # Schedule-bound segments carry an extra identity so a redelivery with
+        # the named schedule/cut returns the original receipt instead of a
+        # second fact; plain segments keep their historical key shape.
+        if data.get('schedule') is not None:
+            keys.append(('schedule_segment', dump(
+                [data['order_id'], data['segment'], data['schedule'], data.get('cut_time')])))
     if 'observation' in data:
         keys.append((action, str(data['observation'])))
     return keys

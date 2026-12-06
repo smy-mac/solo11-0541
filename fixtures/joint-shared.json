@@ -1,0 +1,100 @@
+{
+  "case_id": "joint-shared",
+  "command_id": "joint-shared-setup",
+  "expected_version": 0,
+  "data": {
+    "mode": "joint",
+    "rail_config": {
+      "length": 10,
+      "slow_zone": 2,
+      "fast_speed": 2,
+      "slow_speed": 1,
+      "skew_limit": 1,
+      "mu": 1,
+      "skew_force": 2,
+      "left_share": {
+        "1": "0.75",
+        "2": "0.25"
+      },
+      "front_share": {
+        "L": "0.5",
+        "R": "0.5"
+      },
+      "wheel_limit": {
+        "L": {
+          "front": 8,
+          "rear": 8
+        },
+        "R": {
+          "front": 8,
+          "rear": 8
+        }
+      },
+      "drive_limit": {
+        "L": 12,
+        "R": 12
+      },
+      "wind_limit": 2,
+      "lock_coefficient": {
+        "L": 1,
+        "R": 1
+      },
+      "lock_limit": {
+        "L": 15,
+        "R": 15
+      },
+      "shared_power": 12
+    },
+    "position": {
+      "L": 6,
+      "R": 6
+    },
+    "engaged": false,
+    "membrane_config": {
+      "1": {
+        "length": 10,
+        "alpha": "0.001",
+        "reference": 20,
+        "tension": 10,
+        "minimum": 8,
+        "stiffness": 10,
+        "dry": 6,
+        "base": 2,
+        "q": 1,
+        "max_sag": 1,
+        "area": 1,
+        "drain": 4,
+        "beta": 2
+      },
+      "2": {
+        "length": 10,
+        "alpha": "0.001",
+        "reference": 20,
+        "tension": 10,
+        "minimum": 8,
+        "stiffness": 10,
+        "dry": 6,
+        "base": 2,
+        "q": 1,
+        "max_sag": 1,
+        "area": 1,
+        "drain": 4,
+        "beta": 2
+      }
+    },
+    "temperatures": {
+      "1": 20,
+      "2": 20
+    },
+    "water": {
+      "1": 0,
+      "2": 0
+    },
+    "gutter_config": {
+      "capacity": 1,
+      "outflow": 1
+    },
+    "gutter": 0,
+    "wind": 2
+  }
+}

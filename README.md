@@ -47,6 +47,8 @@ python3 -B -m unittest discover -s tests -v
 | `storm setup` 台架 | `mode` 为 `storm`、`gutter_config`、`gutter` 初始 L、`wind` m/s 或 `null` |
 | `storm setup` 联合 | `mode` 为 `joint`、`gutter_config`、`gutter`、`wind`、`rail_config`、`position`、`engaged`、`membrane_config`、`temperatures`、`water` |
 
+联合案可在 `rail_config` 内选填正的 `shared_power`（等效牵引 kN）启用共供电时序。旧台架和未填该字段的联合案继续按整秒 `rail step` 办理，线层不接受任何时序字段。
+
 `rail_config` 的字段如下。
 
 | 字段 | 单位和范围 |
@@ -69,8 +71,9 @@ python3 -B -m unittest discover -s tests -v
 | 命令 | `data` 的完整字段 |
 |---|---|
 | `rail start` | `order_id`、`target` 位置 m，取 0 或轨长 |
-| `rail step` | `order_id`、`segment`、`delta` 双侧有向 m |
-| `rail interrupt` | 同 `rail step`，另有 `actual` 双侧有向 m 或整对 `null`、证据 |
+| `rail schedule` | 仅共供电联合案。`order_id`、`delta` 双侧有向 m。只读查询，不写事实、不占段号、不改版本 |
+| `rail step` | 共供电联合案须另填 `schedule` 时序串；其余台架为 `order_id`、`segment`、`delta` 双侧有向 m |
+| `rail interrupt` | 同 `rail step`，共供电案另填 `cut_time` 断电时刻 s（0 至 1，可落在时隙内部）、`actual` 双侧有向 m 或整对 `null`、证据 |
 | `rail locate` | `generation`、`position` 双侧位置 m、`repaired` 修复布尔值、证据 |
 | `rail align` | 同 `rail step`，另有 `generation` |
 | `rail resume` | `order_id` |
@@ -107,6 +110,15 @@ python3 -B -m rooflab --db "$work/roof.sqlite" storm service fixtures/storm-exce
 ## 精确计算和校核
 
 单位时长为移动段 1 s、水拍 1 min。轨道慢区按闭区间相交判定，端点和额定等值可通过。各区湿重 `D + qV` 依分担比例形成左右反力，各侧再分到前后轮。移动驱动的需求为 `μR + k max(0, 有向领先量)`，停车侧需求为零。锁座按侧计算 `R + cu²`，移动使用独立的风限。
+
+### 共供电一秒时序
+
+仅当选填了 `shared_power` 的联合案启用。把一秒划成四个 0.25 s 等长时隙，时序串 `L:abcd;R:efgh` 的每位取 0、1、2，表示该侧在该时隙停住或以 1、2 m/s 沿行程方向匀速走；四段位移之和必须正好等于请求的双侧 `delta`（故 `delta` 须为 0.25 m 的整数倍且单侧不超过 2 m）。`rail schedule` 枚举全部可办时序并逐时隙复核轨界、闭区间慢区、双侧偏差、单驱额定与共供电上限，回执给出每条时序的逐隙牵引、合计峰值 `peak_power` 和 `correction_window`（两侧位置不一致的时隙总长，即随机断电后需要落后侧纠偏的时间窗）。
+
+排序依据是先最小化 `correction_window`、再最小化 `peak_power`，因此默认推荐断电后最不容易留下偏斜的时序；班组若要优先压低供电峰值，可改报同一回执里另一条合格时序。每个时隙把通电侧牵引需求相加，任一隙超过 `shared_power` 即不可办；停车侧不计牵引。反力和湿重按本段起步时刻冻结，水拍后的新分区存水会改变下一段的牵引底数。若起步已偏斜，途中任一时隙的偏差不得超过起步值，同时仍受 `skew_limit` 约束。
+
+共供电案的普通整秒 `rail step` 必须带具名 `schedule`，否则以 `SCHEDULE_REQUIRED` 拒绝，不能绕过共供电限制；报送时按提交时工况重新核定该时序，旧时序不会被暗中替换。`rail interrupt` 必带 `cut_time`，实际位置取所选时序截至该时刻走过的前缀路程；若同时申报了与该前缀不相容的 `actual`，整笔以 `ACTUAL_PREFIX_CONFLICT` 拒绝，位置、段号和事故都不变。成功断电回执按具名证据和时序身份幂等重放，不会多走一段或另开一代事故。
+
 
 热伸长为 `ℓα(θ − θ₀)`，张力为 `max(0, T₀ − KΔℓ)`；已知正张力时挠度为 `(B + qV)/T`。水拍先加 `雨量 × 面积`，以峰值挠度限制排入沟槽的水量，取 `min(积水, max(0, C − βd峰))`；峰值未知时本区出流为零。沟槽先按正常出流能力排出，再对剩余水量削减超容量部分并记溢流。期初量加累计外部来水等于当前库存加正常出流、溢流及抽排。
 
