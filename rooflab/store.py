@@ -14,8 +14,10 @@ TABLES = {
     'membrane': ('membrane_config', 'temperatures', 'water', 'frame_version'), 'frames': ('frames',),
     'gutter': ('gutter_config', 'gutter', 'beat', 'initial_water'), 'weather': ('weather',), 'ledger': ('ledger',),
     'incidents': ('incidents', 'references'), 'observations': ('observations', 'evidence'),
+    'permits': ('permits',),
 }
-COLLECTIONS = {'orders', 'segments', 'frames', 'weather', 'ledger', 'incidents', 'evidence', 'wheel_frames', 'lock_frames'}
+COLLECTIONS = {'orders', 'segments', 'frames', 'weather', 'ledger', 'incidents', 'evidence',
+               'wheel_frames', 'lock_frames', 'permits'}
 
 
 def encode(value):
@@ -125,7 +127,7 @@ class Store:
     def save(self, case_id, state, old):
         # Water data precedes the railway projection to expose the transaction boundary in tests.
         order = ('ledger', 'weather', 'gutter', 'membrane', 'frames', 'rail', 'orders', 'segments',
-                 'incidents', 'observations')
+                 'incidents', 'observations', 'permits')
         for table in order:
             new = projection(state, TABLES[table])
             before = projection(old or {}, TABLES[table])
@@ -161,7 +163,8 @@ class Store:
             supplied = {key: value for key, value in supplied.items() if key != 'mode'}
         else:
             mode = case['mode'] if case else domain
-        data = fields(supplied, schema(action, mode))
+        action_schema = schema(action, mode)
+        data = action_schema(supplied) if action == 'membrane.permit' else fields(supplied, action_schema)
         raw = dump(data)
         identity = dump(dict(action=action, mode=mode, case_id=case_id,
                              expected_version=envelope['expected_version'], data=data))
@@ -218,4 +221,6 @@ def business_keys(action, data):
         keys.append(('segment', dump([data['order_id'], data['segment']])))
     if 'observation' in data:
         keys.append((action, str(data['observation'])))
+    if 'permit_id' in data:
+        keys.append((action, data['permit_id']))
     return keys

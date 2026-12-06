@@ -55,6 +55,40 @@ def gates(state, *, moving=True, ignore_drive=False):
     return reasons
 
 
+def first_segment(state, side, direction, step=None):
+    """Trial a single-side first segment without mutating the parked state."""
+    config = state['rail_config']
+    pos = state['position']
+    reasons = gates(state)
+    if step is None:
+        # 第一段按慢速度档试算，与班组单走一侧 1 m 的办理一致。
+        step = config['slow_speed']
+    delta = {other: 0 for other in SIDES}
+    delta[side] = direction*step
+    end = {name: pos[name]+delta[name] for name in SIDES}
+    after = direction*(end['L']-end['R'])
+    move = delta[side]
+    if move*direction < 0 or abs(move) > config['fast_speed']:
+        reasons.append(f'DIRECTION_OR_SPEED_{side}')
+    if not 0 <= end[side] <= config['length']:
+        reasons.append(f'RAIL_BOUNDS_{side}')
+    if (min(pos[side], end[side]) <= config['slow_zone']
+            or max(pos[side], end[side]) >= config['length']-config['slow_zone']):
+        if abs(move) > config['slow_speed']:
+            reasons.append(f'SLOW_ZONE_{side}')
+    if abs(after) > config['skew_limit']:
+        reasons.append('SKEW_LIMIT')
+    result = loads(state)
+    # 与 rail.move 同一公式：L 侧领先量为 after，R 侧为 -after。
+    lead = after if side == 'L' else -after
+    traction = config['mu']*result['reactions'][side] + config['skew_force']*max(Fraction(0), lead)
+    if traction > config['drive_limit'][side]:
+        reasons.append(f'TRACTION_{side}')
+    return dict(side=side, step=step, delta=delta, candidate=end, skew=abs(after),
+                traction=traction, headroom=config['drive_limit'][side]-traction,
+                loads=result, feasible=not reasons, reasons=reasons)
+
+
 def at_end(state):
     pos = state['position']
     return pos is not None and pos['L'] == pos['R'] and pos['L'] in (0, state['rail_config']['length'])

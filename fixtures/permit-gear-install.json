@@ -1,0 +1,9 @@
+{
+  "case_id": "permit-gear",
+  "command_id": "permit-gear-install",
+  "expected_version": 2,
+  "data": {
+    "permit_id": "gear-permit-1",
+    "selection": {"1": 2, "2": 2}
+  }
+}

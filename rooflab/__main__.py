@@ -11,7 +11,7 @@ from .store import Store
 
 DOMAINS = {
     'rail': ('start', 'step', 'interrupt', 'locate', 'align', 'resume', 'lock', 'unlock', 'clear'),
-    'membrane': ('temperature', 'observe-water', 'clear'),
+    'membrane': ('temperature', 'observe-water', 'clear', 'permit', 'install'),
     'storm': ('tick', 'service', 'clear'),
 }
 VIEWS = {'rail': 'loads', 'membrane': 'inspect', 'storm': 'balance'}
@@ -58,7 +58,7 @@ def query(store, args):
         if args.domain == 'membrane':
             result.update(current=membrane.current(state), frames=state['frames'],
                           frame_version=state['frame_version'], membrane_config=state['membrane_config'],
-                          latest_tick=storm.latest_tick(state))
+                          latest_tick=storm.latest_tick(state), permits=state.get('permits', {}))
         if args.domain == 'storm':
             result.update(gutter=state['gutter'], gutter_state='HOLDING' if state['gutter'] else 'DRY',
                           beat=state['beat'], weather=state['weather'], ledger=state['ledger'],

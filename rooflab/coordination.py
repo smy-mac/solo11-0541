@@ -33,7 +33,7 @@ def project(state, action, version, result):
     refs = state['references']
     setup_action = action.endswith('.setup')
     water_changed = setup_action or action in ('storm.tick', 'storm.service', 'membrane.observe-water')
-    frames_changed = water_changed or action == 'membrane.temperature'
+    frames_changed = water_changed or action in ('membrane.temperature', 'membrane.install')
     if 'frames' in state and frames_changed:
         frames = membrane.current(state)
         for cause, key, predicate in (
@@ -148,13 +148,16 @@ def apply(state, mode, action, data, version):
         elif domain == 'storm':
             result = getattr(storm, verb)(state, data, version)
         elif domain == 'membrane':
-            previous = state['observations'].get(verb, 0)
-            require(data['observation'] > previous, 'LATE_OBSERVATION', 4)
-            state['observations'][verb] = data['observation']
-            key = 'temperatures' if verb == 'temperature' else 'water'
-            state[key] = data[key]
-            membrane.refresh(state, version)
-            result = membrane.current(state)
+            if verb in ('permit', 'install'):
+                result = getattr(membrane, verb)(state, data)
+            else:
+                previous = state['observations'].get(verb, 0)
+                require(data['observation'] > previous, 'LATE_OBSERVATION', 4)
+                state['observations'][verb] = data['observation']
+                key = 'temperatures' if verb == 'temperature' else 'water'
+                state[key] = data[key]
+                membrane.refresh(state, version)
+                result = membrane.current(state)
         else:
             raise Error(2, 'UNKNOWN_ACTION')
     if 'evidence_id' in data:

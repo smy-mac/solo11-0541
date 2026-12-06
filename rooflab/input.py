@@ -11,6 +11,39 @@ def known_causes(value, convert):
     return {key: convert(item) for key, item in value.items()}
 
 
+def quantity_list(convert):
+    def check(value):
+        require(type(value) is list and value, 'INVALID_LIST', 2)
+        return [convert(item) for item in value]
+    return check
+
+
+def rainfall_records(convert):
+    def check(value):
+        require(type(value) is list and len(value) == 2, 'INVALID_RECORDS', 2)
+        records = [quantity_list(mapping(ZONES, convert))(record) for record in value]
+        require(len(records[0]) == len(records[1]) and len(records[0]) >= 1, 'INVALID_RECORDS', 2)
+        return records
+    return check
+
+
+def permit_input(q, wind):
+    def check(value):
+        require(type(value) is dict, 'INVALID_FIELDS', 2)
+        require(set(value) == {'permit_id', 'options', 'total', 'records', 'winds', 'travel'},
+                'INVALID_FIELDS', 2)
+        data = dict(permit_id=ident(value['permit_id']),
+                    options=mapping(ZONES, quantity_list(q))(value['options']),
+                    total=q(value['total']),
+                    records=rainfall_records(q)(value['records']),
+                    winds=quantity_list(wind)(value['winds']),
+                    travel=None if value['travel'] is None
+                    else fields(value['travel'], dict(target=q)))
+        require(len(data['winds']) == len(data['records'][0]), 'WIND_BEAT_MISMATCH', 2)
+        return data
+    return check
+
+
 def schema(action, mode, stored=False):
     q = partial(number, stored=stored)
     positive = partial(q, positive=True)
@@ -48,6 +81,8 @@ def schema(action, mode, stored=False):
         'rail.resume': order, 'rail.lock': {}, 'rail.unlock': {},
         'membrane.temperature': dict(**observation, temperatures=mapping(ZONES, temp)),
         'membrane.observe-water': dict(**observation, water=zones),
+        'membrane.permit': ('permit',),
+        'membrane.install': dict(permit_id=ident, selection=zones),
         'storm.tick': dict(**EVIDENCE, beat=integer, wind=wind,
                            **({'rain': zones} if mode == 'joint' else {'inflow': q})),
         'storm.service': dict(**EVIDENCE, gutter=q, incidents=partial(known_causes, convert=integer),
@@ -57,4 +92,5 @@ def schema(action, mode, stored=False):
         return dict(**EVIDENCE, incidents=partial(known_causes, convert=reference))
     if action not in actions:
         raise Error(2, 'UNKNOWN_ACTION')
-    return actions[action]
+    selected = actions[action]
+    return permit_input(q, wind) if selected == ('permit',) else selected

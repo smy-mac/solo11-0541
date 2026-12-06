@@ -77,6 +77,8 @@ python3 -B -m unittest discover -s tests -v
 | `rail lock`、`rail unlock` | 空对象 `{}` |
 | `membrane temperature` | `observation`、`temperatures` 两区 °C 或逐区 `null`、证据 |
 | `membrane observe-water` | 仅膜面台架。`observation`、`water` 两区库存 L、证据 |
+| `membrane permit` | `permit_id`、`options` 两区各自的可选预张力增量列表、`total` 合计增量上限、`records` 两条等长分雨记录（每条为逐拍两区 mm 的序列）、`winds` 逐拍风速、`travel` 行程单 `{"target": 端点}` 或 `null` |
+| `membrane install` | `permit_id`、`selection` 选定的两区增量（必须在签单可装档位内） |
 | `storm tick` | `beat`、`wind` m/s 或 `null`、证据。联合案另填 `rain` 两区 mm，排水台架另填 `inflow` L |
 | `storm service` | `gutter` 抽出 L、`incidents` 原因到当前代次的映射（无相关事故时 `{}`）、证据。联合案另填 `zones` 两区抽出 L |
 | `rail clear`、`membrane clear`、`storm clear` | `incidents` 原因到 `{ "generation": 1, "reference": 5 }` 的非空映射、证据。`reference` 为查询给出的最新相关提交号 |
@@ -103,6 +105,20 @@ python3 -B -m rooflab --db "$work/roof.sqlite" storm setup fixtures/storm-spill.
 python3 -B -m rooflab --db "$work/roof.sqlite" storm tick fixtures/storm-spill-tick.json
 python3 -B -m rooflab --db "$work/roof.sqlite" storm service fixtures/storm-excess-pump.json
 ```
+
+## 试雨前张拉选档
+
+联合案在试雨前可办理 `membrane permit` 张拉选档签单，签单与装档分开。签单只做离线试算，不装档、不把试算雨量记进水账；`membrane install` 凭有效签单装档并产生新的实际膜面帧，安装前的历史帧与水量分录全部保留。
+
+签单面向一个未知分雨比例 `r ∈ [0, 1]`（含两个端点）：两条等长分雨记录按 `(1−r)·记录A + r·记录B` 逐拍混合，整轮每区每拍共用同一比例。班组一次给出两区各自的可选预张力增量和合计增量上限，档位在整轮试雨中不再切换。受理前提是联合案没有活动行程、端锁已释放、现有事故已处理完且两区膜温均已知。
+
+每个候选档位都从同一期初对全部分雨比例给出结论。演算复用 `membrane` 的温度、张力与区出水公式、`storm` 的逐拍沟槽结算和 `rail` 的拍尾轮压与首段牵引公式：验算一拍后带着该拍留下的两区存水和沟存继续算下一拍。由于各量在相邻公式分支之间是比例 `r` 的有理线性函数，演算会把每个分支转折（区出水达到或脱离库存上限、沟槽开始溢流）和每条限值交点（最低张力、峰值与拍尾挠度、沟槽容量、拍尾轮压、首段驱动）精确求根并加入比例网格，再逐网格点校核；限值交点取等号可通过，违规一侧另补严格内点见证。只查两端、只补查中点，或把各拍最坏值拼成另一场雨，都不能作为签单依据。
+
+- 有可装档位时签单回执列出每个档位在全区间保住的最低余量（张力、峰值、拍尾挠度、沟槽、轮压、双侧首段驱动），并按稳定默认依据给出推荐：先取可行侧中最低驱动余量最大者，并列时两侧皆可先行优先，再比沟槽余量与较小总增量。其他可装档位同样保留，班组希望先动另一侧时可直接选用。
+- 没有可装档位时回执给出淘汰见证：首个失败比例、拍号、限值原因以及该拍可由台架公式复算的区出水与沟槽结算明细。
+- 给了 `travel` 行程单时，雨后须至少有一侧的第一段（按慢速度单走 1 m）在全区间可行；试算在同一落账状态的独立副本上分别试两侧，先试的一段不会改变另一次的初态。
+- 签单记录所依据的膜面帧版本和拍号。签单后若先报送一笔新的膜温或水拍，旧单依据失效，`membrane install` 以 `PERMIT_BASIS_STALE` 拒绝，旧单的预张力不可再改动，需重新签单。装档后重送同一安装请求只能取回原回执，不会重置膜面或水账；同一签单选别的档位按事实冲突拒绝。
+- 装档后用已有的 `storm tick` 实报真实雨量，再从 `storm balance` 与实际 `rail step` 核对沟存和先行资格，不能从签单试算表代取实绩。实测雨量偏离试雨单时仍按真实雨量入账并照常触发原有闸门。提交的安装事实可由 `audit` 逐序重放。
 
 ## 精确计算和校核
 

@@ -1,0 +1,23 @@
+{
+  "case_id": "permit-gear",
+  "command_id": "permit-gear-permit",
+  "expected_version": 1,
+  "data": {
+    "permit_id": "gear-permit-1",
+    "options": {
+      "1": [2, 4],
+      "2": [0, 2]
+    },
+    "total": 4,
+    "records": [
+      [
+        {"1": 10, "2": 8}
+      ],
+      [
+        {"1": 10, "2": 8}
+      ]
+    ],
+    "winds": [2],
+    "travel": {"target": 10}
+  }
+}

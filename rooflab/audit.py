@@ -25,7 +25,9 @@ def compare(store, case_id):
         version, action = row['version'], row['action']
         try:
             require(version == last+1 and (version != 1 or action.endswith('.setup')), 'FACT_SEQUENCE')
-            data = fields(json.loads(row['data']), schema(action, case['mode'], stored=True))
+            action_schema = schema(action, case['mode'], stored=True)
+            data = action_schema(json.loads(row['data'])) if action == 'membrane.permit' \
+                else fields(json.loads(row['data']), action_schema)
             state, quantities = coordination.apply(state, case['mode'], action, data, version)
             expected_keys.update((kind, key, version) for kind, key in business_keys(action, data))
             expected = dict(case_id=case_id, action=action, version_before=last, version_after=version,

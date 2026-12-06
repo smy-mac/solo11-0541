@@ -1,0 +1,23 @@
+{
+  "case_id": "permit-bench",
+  "command_id": "permit-bench-permit",
+  "expected_version": 1,
+  "data": {
+    "permit_id": "permit-rain-1",
+    "options": {
+      "1": [0],
+      "2": [0]
+    },
+    "total": 0,
+    "records": [
+      [
+        {"1": 4, "2": 0}
+      ],
+      [
+        {"1": 0, "2": 4}
+      ]
+    ],
+    "winds": [2],
+    "travel": null
+  }
+}
